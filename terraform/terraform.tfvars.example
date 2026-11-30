@@ -1,0 +1,9 @@
+# Example terraform.tfvars (rename to terraform.tfvars for local testing)
+# In Jenkins, these values are passed via Jenkins Credentials / environment variables.
+
+resource_group_name = "rg-devops-ai-chat"
+location            = "eastus"
+prefix              = "devops-ai-chat"
+vm_size             = "Standard_B2s"
+admin_username      = "azureuser"
+ssh_public_key      = "ssh-rsa AAAA..."

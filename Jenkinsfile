@@ -5,10 +5,14 @@ pipeline {
         }
     }
 
+    environment {
+        IMAGE_TAG = "build-${env.BUILD_NUMBER}"
+    }
+
     stages {
         stage('Prepare Environment') {
             steps {
-                echo 'Fetching secrets from Vault and creating server/.env...'
+                echo 'Fetching app secrets from Vault and creating server/.env...'
                 script {
                     def secrets = [
                         [path: 'secret/devops-ai-chat/dev', engineVersion: 2, secretValues: [
@@ -27,7 +31,7 @@ PORT=5000
 MONGODB_URI=mongodb://mongodb:27017/devops_ai_chat
 JWT_SECRET=${JWT_SECRET_VAL}
 JWT_EXPIRES_IN=1d
-NODE_ENV=development
+NODE_ENV=production
 GROQ_API_KEY=${GROQ_API_KEY_VAL}
 GROQ_MODEL=openai/gpt-oss-20b
 EOF
@@ -37,33 +41,103 @@ EOF
             }
         }
 
-        stage('Build Docker Images') {
+        stage('Build & Push Docker Images') {
             steps {
-                echo 'Building client and server containers...'
-                sh 'docker compose build'
+                echo 'Building and pushing client & server images to Docker Hub...'
+                script {
+                    def secrets = [
+                        [path: 'secret/devops-ai-chat/dev', engineVersion: 2, secretValues: [
+                            [envVar: 'DOCKERHUB_USER', vaultKey: 'DOCKERHUB_USER'],
+                            [envVar: 'DOCKERHUB_TOKEN', vaultKey: 'DOCKERHUB_TOKEN']
+                        ]]
+                    ]
+                    def configuration = [
+                        vaultUrl: 'http://host.docker.internal:8200',
+                        vaultCredentialId: 'vault-devops-ai-chat-approle'
+                    ]
+                    withVault([configuration: configuration, vaultSecrets: secrets]) {
+                        sh '''
+                            docker build -t ${DOCKERHUB_USER}/devops-ai-chat-server:${IMAGE_TAG} -t ${DOCKERHUB_USER}/devops-ai-chat-server:latest ./server
+                            docker build -t ${DOCKERHUB_USER}/devops-ai-chat-client:${IMAGE_TAG} -t ${DOCKERHUB_USER}/devops-ai-chat-client:latest ./client
+
+                            echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+                            docker push ${DOCKERHUB_USER}/devops-ai-chat-server:${IMAGE_TAG}
+                            docker push ${DOCKERHUB_USER}/devops-ai-chat-server:latest
+                            docker push ${DOCKERHUB_USER}/devops-ai-chat-client:${IMAGE_TAG}
+                            docker push ${DOCKERHUB_USER}/devops-ai-chat-client:latest
+                            docker logout
+                        '''
+                    }
+                }
             }
         }
 
-        stage('Deploy / Run Stack') {
+        stage('Provision Azure VM (Terraform)') {
             steps {
-                echo 'Cleaning up old containers and starting fresh stack...'
-                sh '''
-                    # Stop previous compose stack
-                    docker compose down --remove-orphans || true
+                echo 'Running Terraform to provision/verify Azure VM...'
+                script {
+                    def secrets = [
+                        [path: 'secret/devops-ai-chat/dev', engineVersion: 2, secretValues: [
+                            [envVar: 'ARM_CLIENT_ID', vaultKey: 'ARM_CLIENT_ID'],
+                            [envVar: 'ARM_CLIENT_SECRET', vaultKey: 'ARM_CLIENT_SECRET'],
+                            [envVar: 'ARM_SUBSCRIPTION_ID', vaultKey: 'ARM_SUBSCRIPTION_ID'],
+                            [envVar: 'ARM_TENANT_ID', vaultKey: 'ARM_TENANT_ID'],
+                            [envVar: 'TF_VAR_ssh_public_key', vaultKey: 'VM_SSH_PUBLIC_KEY']
+                        ]]
+                    ]
+                    def configuration = [
+                        vaultUrl: 'http://host.docker.internal:8200',
+                        vaultCredentialId: 'vault-devops-ai-chat-approle'
+                    ]
+                    withVault([configuration: configuration, vaultSecrets: secrets]) {
+                        dir('terraform') {
+                            sh '''
+                                terraform init -input=false
+                                terraform apply -auto-approve -input=false
+                            '''
+                            env.VM_IP = sh(script: 'terraform output -raw vm_public_ip', returnStdout: true).trim()
+                            echo "Azure VM Public IP: ${env.VM_IP}"
+                        }
+                    }
+                }
+            }
+        }
 
-                    # Ensure no conflicting containers exist
-                    docker rm -f devops-mongodb devops-server devops-client 2>/dev/null || true
+        stage('Deploy to Azure VM (Ansible)') {
+            steps {
+                echo "Deploying stack to Azure VM (${env.VM_IP})..."
+                script {
+                    def secrets = [
+                        [path: 'secret/devops-ai-chat/dev', engineVersion: 2, secretValues: [
+                            [envVar: 'DOCKERHUB_USER', vaultKey: 'DOCKERHUB_USER'],
+                            [envVar: 'VM_SSH_PRIVATE_KEY_B64', vaultKey: 'VM_SSH_PRIVATE_KEY_B64']
+                        ]]
+                    ]
+                    def configuration = [
+                        vaultUrl: 'http://host.docker.internal:8200',
+                        vaultCredentialId: 'vault-devops-ai-chat-approle'
+                    ]
+                    withVault([configuration: configuration, vaultSecrets: secrets]) {
+                        sh '''
+                            echo "$VM_SSH_PRIVATE_KEY_B64" | base64 -d > /tmp/azure_vm_key
+                            chmod 600 /tmp/azure_vm_key
 
-                    # Start containers in detached mode
-                    docker compose up -d
-                '''
+                            ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook \
+                                -i "${VM_IP}," \
+                                -u azureuser \
+                                --private-key /tmp/azure_vm_key \
+                                -e "dockerhub_user=${DOCKERHUB_USER} image_tag=${IMAGE_TAG}" \
+                                ansible/deploy.yml
+                        '''
+                    }
+                }
             }
         }
     }
 
     post {
         always {
-            sh 'rm -f server/.env'
+            sh 'rm -f server/.env /tmp/azure_vm_key'
         }
     }
 }

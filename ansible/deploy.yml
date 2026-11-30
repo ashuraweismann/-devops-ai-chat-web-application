@@ -1,0 +1,65 @@
+---
+- name: Provision Docker and Deploy devops-ai-chat on Azure VM
+  hosts: all
+  become: true
+
+  vars:
+    app_dir: /opt/devops-ai-chat
+
+  tasks:
+    - name: Update apt cache and install Docker + Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+        update_cache: true
+
+    - name: Ensure Docker service is started and enabled
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add admin user to docker group
+      ansible.builtin.user:
+        name: "{{ ansible_user | default('azureuser') }}"
+        groups: docker
+        append: true
+
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ app_dir }}"
+        - "{{ app_dir }}/server"
+
+    - name: Copy docker-compose.prod.yml to VM
+      ansible.builtin.copy:
+        src: ../docker-compose.prod.yml
+        dest: "{{ app_dir }}/docker-compose.yml"
+        mode: "0644"
+
+    - name: Copy server/.env to VM
+      ansible.builtin.copy:
+        src: ../server/.env
+        dest: "{{ app_dir }}/server/.env"
+        mode: "0600"
+
+    - name: Pull latest images from Docker Hub
+      ansible.builtin.command: docker compose pull
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        DOCKERHUB_USER: "{{ dockerhub_user }}"
+        IMAGE_TAG: "{{ image_tag }}"
+
+    - name: Start/update application stack
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        DOCKERHUB_USER: "{{ dockerhub_user }}"
+        IMAGE_TAG: "{{ image_tag }}"
