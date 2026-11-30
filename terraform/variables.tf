@@ -5,9 +5,9 @@ variable "resource_group_name" {
 }
 
 variable "location" {
-  description = "Azure region (e.g., southeastasia, eastus, centralindia)"
+  description = "Azure region (allowed by Azure for Students policy)"
   type        = string
-  default     = "southeastasia"
+  default     = "malaysiawest"
 }
 
 variable "prefix" {
