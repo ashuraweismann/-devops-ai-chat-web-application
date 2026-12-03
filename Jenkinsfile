@@ -55,9 +55,33 @@ EOF
             }
         }
 
+        stage('Provision Azure VM (Terraform)') {
+            steps {
+                echo 'Running Terraform to provision/verify Azure VM...'
+                withCredentials([
+                    string(credentialsId: 'ARM_CLIENT_ID', variable: 'ARM_CLIENT_ID'),
+                    string(credentialsId: 'ARM_CLIENT_SECRET', variable: 'ARM_CLIENT_SECRET'),
+                    string(credentialsId: 'ARM_SUBSCRIPTION_ID', variable: 'ARM_SUBSCRIPTION_ID'),
+                    string(credentialsId: 'ARM_TENANT_ID', variable: 'ARM_TENANT_ID'),
+                    string(credentialsId: 'AZURE_VM_SSH_PUBLIC_KEY', variable: 'TF_VAR_ssh_public_key')
+                ]) {
+                    dir('terraform') {
+                        sh '''
+                            terraform init -input=false
+                            terraform apply -auto-approve -input=false
+                        '''
+                        script {
+                            env.VM_IP = sh(script: 'terraform output -raw vm_public_ip', returnStdout: true).trim()
+                            echo "Azure VM Public IP: ${env.VM_IP}"
+                        }
+                    }
+                }
+            }
+        }
+
         stage('Deploy to Azure VM (Ansible)') {
             steps {
-                echo 'Deploying application stack to Azure VM via Ansible...'
+                echo "Deploying application stack to Azure VM (${env.VM_IP}) via Ansible..."
                 withCredentials([
                     sshUserPrivateKey(
                         credentialsId: 'azure-vm-ssh-key',
@@ -69,7 +93,7 @@ EOF
                 ]) {
                     sh '''
                         cd ansible
-                        ansible-playbook -i inventory.ini playbook.yml \
+                        ansible-playbook -i "${env.VM_IP}," playbook.yml \
                             -u "$SSH_USER" \
                             --private-key "$SSH_KEY_PATH" \
                             --extra-vars "jwt_secret=${JWT_SECRET_VAL} groq_api_key=${GROQ_API_KEY_VAL}"
