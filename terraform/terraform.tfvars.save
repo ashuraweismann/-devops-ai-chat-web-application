@@ -1,0 +1,8 @@
+resource_group_name = "rg-devops-ai-chat"
+location            = "eastus"
+prefix              = "devops-ai-chat"
+vm_size             = "Standard_B2s"
+admin_username      = "azureuser"
+
+# Paste your actual SSH Public Key here (content of ~/.ssh/azure_vm_key.pub)
+ssh_public_key      = ""

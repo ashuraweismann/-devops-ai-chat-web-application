@@ -1,0 +1,117 @@
+---
+- name: Deploy DevOps AI Chat on Azure VM
+  hosts: azure_vm
+  become: true
+  vars_files:
+    - vars/default.yml
+
+  tasks:
+    - name: 1. Setup 2GB Swap Memory (ensures MongoDB runs on 1GB RAM)
+      block:
+        - name: Check if swap file exists
+          stat:
+            path: /swapfile
+          register: swap_file_check
+
+        - name: Create swap file if not present
+          command: fallocate -l 2G /swapfile
+          when: not swap_file_check.stat.exists
+
+        - name: Set correct permissions on swapfile
+          file:
+            path: /swapfile
+            owner: root
+            group: root
+            mode: '0600'
+          when: not swap_file_check.stat.exists
+
+        - name: Format swapfile
+          command: mkswap /swapfile
+          when: not swap_file_check.stat.exists
+
+        - name: Enable swapfile
+          command: swapon /swapfile
+          when: not swap_file_check.stat.exists
+
+        - name: Add swapfile to /etc/fstab for persistence
+          lineinfile:
+            path: /etc/fstab
+            line: '/swapfile none swap sw 0 0'
+            state: present
+
+    - name: 2. Install Required Dependencies
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+        state: present
+        update_cache: yes
+
+    - name: 3. Add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: 4. Add Docker Official Repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+
+    - name: 5. Install Docker & Compose Plugin
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: latest
+        update_cache: yes
+
+    - name: 6. Add azureuser to docker group
+      user:
+        name: azureuser
+        groups: docker
+        append: yes
+
+    - name: 7. Ensure Docker is running
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: 8. Create Application Directory
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: azureuser
+        group: azureuser
+        mode: '0755'
+
+    - name: 9. Template docker-compose.prod.yml
+      template:
+        src: templates/docker-compose.prod.yml.j2
+        dest: "{{ app_dir }}/docker-compose.yml"
+        owner: azureuser
+        group: azureuser
+        mode: '0644'
+
+    - name: 10. Template server .env
+      template:
+        src: templates/server.env.j2
+        dest: "{{ app_dir }}/.env"
+        owner: azureuser
+        group: azureuser
+        mode: '0600'
+
+    - name: 11. Pull Latest Docker Images from Docker Hub
+      command: docker compose pull
+      args:
+        chdir: "{{ app_dir }}"
+
+    - name: 12. Start Application Stack
+      command: docker compose up -d --remove-orphans
+      args:
+        chdir: "{{ app_dir }}"

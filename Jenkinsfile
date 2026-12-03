@@ -5,10 +5,14 @@ pipeline {
         }
     }
 
+    environment {
+        IMAGE_TAG = "build-${env.BUILD_NUMBER}"
+    }
+
     stages {
         stage('Prepare Environment') {
             steps {
-                echo 'Creating server/.env with configuration and secrets...'
+                echo 'Creating server/.env with Jenkins credentials...'
                 withCredentials([
                     string(credentialsId: 'JWT_SECRET', variable: 'JWT_SECRET_VAL'),
                     string(credentialsId: 'GROQ_API_KEY', variable: 'GROQ_API_KEY_VAL')
@@ -19,7 +23,7 @@ PORT=5000
 MONGODB_URI=mongodb://mongodb:27017/devops_ai_chat
 JWT_SECRET=${JWT_SECRET_VAL}
 JWT_EXPIRES_IN=1d
-NODE_ENV=development
+NODE_ENV=production
 GROQ_API_KEY=${GROQ_API_KEY_VAL}
 GROQ_MODEL=openai/gpt-oss-20b
 EOF
@@ -28,57 +32,56 @@ EOF
             }
         }
 
-        stage('Build Docker Images') {
+        stage('Build & Push Docker Images') {
             steps {
-                echo 'Building client and server containers with Docker Compose...'
-                sh 'docker compose build'
-            }
-        }
-
-        stage('Push to Docker Hub') {
-            steps {
-                echo 'Logging in and pushing images to Docker Hub...'
+                echo 'Building and pushing images to Docker Hub...'
                 withCredentials([usernamePassword(
                     credentialsId: 'DOCKERHUB_CREDENTIALS',
                     usernameVariable: 'DOCKER_USER',
                     passwordVariable: 'DOCKER_PASS'
                 )]) {
                     sh '''
-                        # 1. Login to Docker Hub securely
+                        docker build -t ${DOCKER_USER}/devops-ai-chat-server:${IMAGE_TAG} -t ${DOCKER_USER}/devops-ai-chat-server:latest ./server
+                        docker build -t ${DOCKER_USER}/devops-ai-chat-client:${IMAGE_TAG} -t ${DOCKER_USER}/devops-ai-chat-client:latest ./client
+
                         echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
-
-                        # 2. Tag Client Image (latest and build number)
-                        docker tag devops-ai-chat-pipeline-client:latest $DOCKER_USER/devops-ai-chat-client:latest
-                        docker tag devops-ai-chat-pipeline-client:latest $DOCKER_USER/devops-ai-chat-client:${BUILD_NUMBER}
-
-                        # 3. Tag Server Image (latest and build number)
-                        docker tag devops-ai-chat-pipeline-server:latest $DOCKER_USER/devops-ai-chat-server:latest
-                        docker tag devops-ai-chat-pipeline-server:latest $DOCKER_USER/devops-ai-chat-server:${BUILD_NUMBER}
-
-                        # 4. Push Client Images
-                        docker push $DOCKER_USER/devops-ai-chat-client:latest
-                        docker push $DOCKER_USER/devops-ai-chat-client:${BUILD_NUMBER}
-
-                        # 5. Push Server Images
-                        docker push $DOCKER_USER/devops-ai-chat-server:latest
-                        docker push $DOCKER_USER/devops-ai-chat-server:${BUILD_NUMBER}
-
-                        # 6. Logout from Docker Hub
+                        docker push ${DOCKER_USER}/devops-ai-chat-server:${IMAGE_TAG}
+                        docker push ${DOCKER_USER}/devops-ai-chat-server:latest
+                        docker push ${DOCKER_USER}/devops-ai-chat-client:${IMAGE_TAG}
+                        docker push ${DOCKER_USER}/devops-ai-chat-client:latest
                         docker logout
                     '''
                 }
             }
         }
 
-        stage('Deploy / Run Stack') {
+        stage('Deploy to Azure VM (Ansible)') {
             steps {
-                echo 'Cleaning up old containers and deploying fresh stack...'
-                sh '''
-                    docker compose down --remove-orphans || true
-                    docker rm -f devops-mongodb devops-server devops-client 2>/dev/null || true
-                    docker compose up -d
-                '''
+                echo 'Deploying application stack to Azure VM via Ansible...'
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'azure-vm-ssh-key',
+                        keyFileVariable: 'SSH_KEY_PATH',
+                        usernameVariable: 'SSH_USER'
+                    ),
+                    string(credentialsId: 'JWT_SECRET', variable: 'JWT_SECRET_VAL'),
+                    string(credentialsId: 'GROQ_API_KEY', variable: 'GROQ_API_KEY_VAL')
+                ]) {
+                    sh '''
+                        cd ansible
+                        ansible-playbook -i inventory.ini playbook.yml \
+                            -u "$SSH_USER" \
+                            --private-key "$SSH_KEY_PATH" \
+                            --extra-vars "jwt_secret=${JWT_SECRET_VAL} groq_api_key=${GROQ_API_KEY_VAL}"
+                    '''
+                }
             }
+        }
+    }
+
+    post {
+        always {
+            sh 'rm -f server/.env'
         }
     }
 }

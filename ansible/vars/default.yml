@@ -1,0 +1,7 @@
+app_dir: /home/azureuser/app
+dockerhub_username: "ashuraweismann"
+client_port: 5175
+server_port: 5001
+node_env: "production"
+jwt_expires_in: "1d"
+groq_model: "openai/gpt-oss-20b"
