@@ -93,7 +93,7 @@ EOF
                 ]) {
                     sh '''
                         cd ansible
-                        ansible-playbook -i "${env.VM_IP}," playbook.yml \
+                        ansible-playbook -i "${VM_IP}," playbook.yml \
                             -u "$SSH_USER" \
                             --private-key "$SSH_KEY_PATH" \
                             --extra-vars "jwt_secret=${JWT_SECRET_VAL} groq_api_key=${GROQ_API_KEY_VAL}"
